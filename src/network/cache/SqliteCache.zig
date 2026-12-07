@@ -249,6 +249,9 @@ pub fn deinit(self: *SqliteCache) void {
 
 /// Removes expired entries and enforces size limit.
 pub fn maintenance(self: *SqliteCache, now: u64) void {
+    const zone = lp.tracy.trace(@src());
+    defer zone.end();
+
     var conn = self.pool.acquire() catch |err| {
         log.err(.cache, "sqlite acquire", .{ .err = err });
         return;
@@ -290,6 +293,9 @@ fn readEntry(
     body_allocator: std.mem.Allocator,
     req: CacheGetRequest,
 ) !CacheGetResult {
+    const zone = lp.tracy.trace(@src());
+    defer zone.end();
+
     const entry = try conn.row(.select, .{req.url}) orelse {
         log.debug(.cache, "miss", .{ .url = req.url, .reason = "missing" });
         return .miss;
@@ -346,6 +352,9 @@ fn readEntry(
 }
 
 pub fn put(self: *SqliteCache, req: CachePutRequest, body: []const u8) !void {
+    const zone = lp.tracy.trace(@src());
+    defer zone.end();
+
     assertLowercaseNames(req.headers);
 
     // * 50 is just a guess
@@ -417,6 +426,9 @@ fn discardCorrupt(conn: *Pool.Conn, url: []const u8) void {
 }
 
 pub fn renew(self: *SqliteCache, arena: std.mem.Allocator, req: RenewResponse) !void {
+    const zone = lp.tracy.trace(@src());
+    defer zone.end();
+
     var conn = try self.pool.acquire();
     defer self.pool.release(conn);
 
