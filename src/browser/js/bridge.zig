@@ -99,6 +99,59 @@ pub fn Builder(comptime T: type) type {
     };
 }
 
+const ApiKind = enum { constructor, function, getter, setter };
+
+// A Tracy zone for one JS -> Zig call, named after the API as JS sees it:
+// "Element.setAttribute", "get Element.tagName", "new Event".
+inline fn apiZone(
+    comptime src: std.builtin.SourceLocation,
+    comptime T: type,
+    comptime wrap: *const fn (?*const v8.FunctionCallbackInfo) callconv(.c) void,
+    comptime kind: ApiKind,
+) lp.tracy.Ctx {
+    // The name lookup is comptime work for every API, so only pay for it in a
+    // Tracy build.
+    if (comptime !lp.tracy.enable) return .{};
+    return lp.tracy.traceNamed(src, comptime apiZoneName(T, wrap, kind));
+}
+
+// The bridge only gets the Zig function, not the name it's exposed under. That
+// name is the JsApi declaration holding `wrap`, so find it.
+fn apiZoneName(
+    comptime T: type,
+    comptime wrap: *const fn (?*const v8.FunctionCallbackInfo) callconv(.c) void,
+    comptime kind: ApiKind,
+) [:0]const u8 {
+    @setEvalBranchQuota(1_000_000);
+
+    const JsApi = if (@hasDecl(T, "JsApi")) T.JsApi else return @typeName(T);
+    const type_name: []const u8 = if (@hasDecl(JsApi, "Meta") and @hasDecl(JsApi.Meta, "name")) JsApi.Meta.name else @typeName(T);
+
+    if (kind == .constructor) {
+        return "new " ++ type_name;
+    }
+
+    for (@typeInfo(JsApi).@"struct".decl_names) |decl_name| {
+        const D = @TypeOf(@field(JsApi, decl_name));
+        const match = switch (kind) {
+            .function => D == Function and @field(JsApi, decl_name).func == wrap,
+            .getter => D == Accessor and @field(JsApi, decl_name).getter == wrap,
+            .setter => D == Accessor and @field(JsApi, decl_name).setter == wrap,
+            .constructor => unreachable,
+        };
+        if (match) {
+            const js_name: []const u8 = if (D == Function) @field(JsApi, decl_name).js_name orelse decl_name else decl_name;
+            return switch (kind) {
+                .function => type_name ++ "." ++ js_name,
+                .getter => "get " ++ type_name ++ "." ++ js_name,
+                .setter => "set " ++ type_name ++ "." ++ js_name,
+                .constructor => unreachable,
+            };
+        }
+    }
+    return type_name ++ ".?";
+}
+
 pub const Constructor = struct {
     arity: c_int,
     func: *const fn (?*const v8.FunctionCallbackInfo) callconv(.c) void,
@@ -115,6 +168,9 @@ pub const Constructor = struct {
             .arity = comptime Function.getArity(@TypeOf(func), if (opts.new_target) 1 else 0),
             .func = struct {
                 fn wrap(handle: ?*const v8.FunctionCallbackInfo) callconv(.c) void {
+                    const zone = apiZone(@src(), T, &wrap, .constructor);
+                    defer zone.end();
+
                     const v8_isolate = v8.v8__FunctionCallbackInfo__GetIsolate(handle).?;
                     var caller: Caller = undefined;
                     if (!caller.init(v8_isolate)) {
@@ -155,6 +211,9 @@ pub const Function = struct {
             .arity = getArity(@TypeOf(func), if (opts.static) 0 else 1),
             .func = if (opts.noop) noopFunction else struct {
                 fn wrap(handle: ?*const v8.FunctionCallbackInfo) callconv(.c) void {
+                    const zone = apiZone(@src(), T, &wrap, .function);
+                    defer zone.end();
+
                     Caller.Function.call(T, handle.?, func, opts);
                 }
             }.wrap,
@@ -232,6 +291,9 @@ pub const Accessor = struct {
 
             accessor.getter = struct {
                 fn wrap(handle: ?*const v8.FunctionCallbackInfo) callconv(.c) void {
+                    const zone = apiZone(@src(), T, &wrap, .getter);
+                    defer zone.end();
+
                     Caller.Function.call(T, handle.?, getter, getter_opts);
                 }
             }.wrap;
@@ -246,6 +308,9 @@ pub const Accessor = struct {
             };
             accessor.setter = struct {
                 fn wrap(handle: ?*const v8.FunctionCallbackInfo) callconv(.c) void {
+                    const zone = apiZone(@src(), T, &wrap, .setter);
+                    defer zone.end();
+
                     Caller.Function.call(T, handle.?, setter, setter_opts);
                 }
             }.wrap;
