@@ -143,7 +143,7 @@ pub fn build(b: *Build) !void {
     linkIsocline(b, lightpanda_module, deps);
     linkSqlite(b, lightpanda_module, deps, enable_csan, enable_tsan, orderfile != null);
     linkPcre2(b, lightpanda_module, deps, enable_csan, enable_tsan, orderfile != null);
-    linkTracy(b, lightpanda_module, enable_tracy);
+    linkTracy(b, lightpanda_module, enable_tracy, shared_v8);
 
     // Check compilation
     const check = b.step("check", "Check if lightpanda compiles");
@@ -570,11 +570,19 @@ fn linkPcre2(b: *Build, mod: *Build.Module, deps: Deps, enable_csan: ?std.zig.Sa
     mod.addImport("pcre2", translator.mod);
 }
 
-fn linkTracy(b: *Build, mod: *Build.Module, enable_tracy: bool) void {
+fn linkTracy(b: *Build, mod: *Build.Module, enable_tracy: bool, shared_v8: bool) void {
     const dep = b.dependency("tracy", .{});
 
     mod.addIncludePath(dep.path("public"));
-    mod.addCSourceFile(.{ .file = dep.path("public/TracyClient.cpp") });
+    mod.addCSourceFile(.{
+        .file = dep.path("public/TracyClient.cpp"),
+        // A static V8 archive bundles its own libc++ (namespace std::__Cr).
+        // Tracy built against Zig's libc++ (std::__1) pulls that one in too,
+        // and the two collide on the un-namespaced std::logic_error and
+        // std::runtime_error. So build Tracy against V8's namespace, which
+        // resolves its few libc++ symbols (mutex, chrono, thread) from V8.
+        .flags = if (shared_v8) &.{} else &.{ "-D_LIBCPP_ABI_NAMESPACE=__Cr", "-Wno-macro-redefined" },
+    });
     if (enable_tracy) {
         mod.addCMacro("TRACY_ENABLE", "1");
     }
